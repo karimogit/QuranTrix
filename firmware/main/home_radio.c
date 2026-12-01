@@ -50,10 +50,16 @@ static TaskHandle_t radio_task;
 static TaskHandle_t click_task;
 static volatile bool click_pending;
 static TaskHandle_t adhan_task;
+static volatile bool adhan_stop;
 static SemaphoreHandle_t audio_mu;
 static bool radio_relaxed;
 
 bool home_radio_on(void) { return radio_run; }
+bool home_radio_busy(void)
+{
+    return radio_run || speaker_open || radio_task != NULL || adhan_task != NULL ||
+           click_task != NULL;
+}
 
 static void audio_mu_create(void)
 {
@@ -1334,7 +1340,7 @@ static void adhan_task_fn(void *unused)
     bool powered = false;
     bool held_pm = false;
     /* Same gate as home_radio_adhan: radio, a chime, or another call already owns the speaker. */
-    if (len < 64 || radio_run || speaker_open || click_task) {
+    if (len < 64 || radio_run || adhan_stop || speaker_open || click_task) {
         if (radio_run)
             ESP_LOGI(TAG, "Adhan skipped, radio is on");
         else if (speaker_open || click_task)
@@ -1359,7 +1365,7 @@ static void adhan_task_fn(void *unused)
     mp3dec_init(dec);
     {
         int off = 0;
-        while (off < len && !radio_run) {
+        while (off < len && !radio_run && !adhan_stop) {
             mp3dec_frame_info_t info = {0};
             int16_t play[1152 * 2];
             int samples = mp3dec_decode_frame(dec, mp3 + off, len - off, pcm, &info);
@@ -1375,7 +1381,7 @@ static void adhan_task_fn(void *unused)
                  * NFC tap can mix its chime through write_pcm, and so radio start is not blocked
                  * for the whole call. */
                 audio_lock();
-                if (radio_run || speaker_open || click_task) {
+                if (radio_run || adhan_stop || speaker_open || click_task) {
                     ESP_LOGI(TAG, "Adhan skipped, speaker is busy");
                     audio_unlock();
                     break;
@@ -1419,6 +1425,7 @@ void home_radio_adhan(void)
     /* Skip while the radio, a prayer chime, or another adhan already has the speaker. */
     if (radio_run || adhan_task || click_task || speaker_open)
         return;
+    adhan_stop = false;
     if (xTaskCreate(adhan_task_fn, "adhan", 24576, NULL, 6, &adhan_task) != pdPASS) {
         adhan_task = NULL;
         ESP_LOGW(TAG, "Adhan task was not created");
@@ -1481,4 +1488,14 @@ void home_radio_toggle(void)
         radio_run = false;
         ESP_LOGE(TAG, "Radio task was not created");
     }
+}
+
+void home_radio_stop_all(void)
+{
+    adhan_stop = true;
+    if (radio_run)
+        home_radio_toggle();
+    for (int i = 0; i < 100 && home_radio_busy(); ++i)
+        vTaskDelay(pdMS_TO_TICKS(20));
+    adhan_stop = false;
 }

@@ -17,4 +17,8 @@ void home_radio_click(void);
 /* The call to prayer, once. Skipped while the radio, a chime, or the speaker is busy.
  * An NFC tap during the call mixes through the same path as a radio tap. */
 void home_radio_adhan(void);
+/* True while the radio, adhan, click chime, or speaker hardware is active. */
+bool home_radio_busy(void);
+/* Stop radio and adhan playback and wait briefly for audio tasks to release the speaker. */
+void home_radio_stop_all(void);
 #endif

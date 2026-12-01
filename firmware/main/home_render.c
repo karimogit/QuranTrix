@@ -2947,17 +2947,27 @@ static void salah_tile(canvas_t *c, int x, int y, int w, int h, const char *name
     int name_ink = body;
     int time_ink = body;
     (void)alert;
+    bool mono = c && c->intensity == 0;
     /* Yellow is a tap. Red is a prayer that already passed without one. The current prayer
      * and the ones still ahead stay on the paper until a tap. */
     if (fill == YELLOW || fill == RED) {
-        /* Write the pigment straight into the frame. Intensity 0 and the mono
-         * panel setting would otherwise turn this red into black. */
-        pigment_rect(c, x, y, w, h, fill);
-        name_ink = time_ink = ink_on_fill(fill);
+        if (mono) {
+            /* Monochrome NOTE4: map RED to solid black with white text, and YELLOW to white
+             * with black text plus a solid bottom indicator bar so tapped tiles stay legible
+             * and distinct from both missed and upcoming prayers. */
+            rect(c, x, y, w, h, fill);
+            name_ink = time_ink = ink_on_fill(fill);
+            if (fill == YELLOW)
+                rect(c, x, y + h - 5, w, 5, BLACK);
+        } else {
+            /* Write the pigment straight into the frame on colour panels so yellow/red stay vivid. */
+            pigment_rect(c, x, y, w, h, fill);
+            name_ink = time_ink = ink_on_fill(fill);
+        }
     }
     if (current)
         frame_rect(c, x, y, w, h, 4, fill == YELLOW ? BLACK : RED);
-    else if (fill != YELLOW && fill != RED && boxed)
+    else if ((fill != YELLOW && fill != RED && boxed) || (mono && fill == YELLOW && boxed))
         frame_rect(c, x, y, w, h, 2, frame);
     clip_aligned(c, x + 4, y + 8, w - 8, 16, 0, name_ink, name, 1);
     clip_aligned(c, x + 4, y + 28, w - 8, 22, 1, time_ink, when, 1);
@@ -3505,8 +3515,9 @@ void home_render_setup(const char *ssid, const char *password, const char *code,
     memset(frame, 0x55, HOME_FRAME_BYTES);
     canvas_t c = {frame, 1, home_board_render_intensity(2), lang, RASTER_NOISE, RASTER_NOISE};
     char wifi_payload[256], password_line[96];
+    size_t code_len = bounded(code, 8);
     bool bounded_inputs = ssid && password && code && address && bounded(ssid, 33) <= 32 &&
-                          bounded(password, 64) <= 63 && bounded(code, 7) == 6 &&
+                          bounded(password, 64) <= 63 && (code_len == 6 || code_len == 7) &&
                           bounded(address, 128) < 128;
     if (bounded_inputs) {
         snprintf(password_line, sizeof(password_line), "%s: %s", tr(lang, "Password", "Hasło"),
@@ -3528,7 +3539,7 @@ void home_render_setup(const char *ssid, const char *password, const char *code,
             txt(&c, 14, 201, 372, 18, 0, password_line);
             text(&c, 14, 220, 372, 24, 1, BLACK, address, 128);
             txt(&c, 14, 253, 176, 21, 1, tr(lang, "3  Pairing code", "3  Kod parowania"));
-            text(&c, 206, 246, 180, 37, 3, BLACK, code, 7);
+            text(&c, 206, 246, 180, 37, 3, BLACK, code, 8);
             // QR payload contains the private setup AP password; no token is
             // ever added to the panel URL. Frame access stays parent-private.
             memset(wifi_payload, 0, sizeof(wifi_payload));

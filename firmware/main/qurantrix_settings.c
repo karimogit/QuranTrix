@@ -12,6 +12,33 @@
 
 static const char *TAG = "qurantrix";
 static qurantrix_settings_t cached;
+static SemaphoreHandle_t settings_mu;
+
+static void settings_mu_create(void)
+{
+    if (settings_mu)
+        return;
+    SemaphoreHandle_t created = xSemaphoreCreateMutex();
+    SemaphoreHandle_t expected = NULL;
+    if (!__atomic_compare_exchange_n(&settings_mu, &expected, created, false, __ATOMIC_RELEASE,
+                                     __ATOMIC_RELAXED)) {
+        if (created)
+            vSemaphoreDelete(created);
+    }
+}
+
+static void settings_lock(void)
+{
+    settings_mu_create();
+    if (settings_mu)
+        xSemaphoreTake(settings_mu, portMAX_DELAY);
+}
+
+static void settings_unlock(void)
+{
+    if (settings_mu)
+        xSemaphoreGive(settings_mu);
+}
 
 static void defaults(qurantrix_settings_t *s)
 {
@@ -352,6 +379,7 @@ static void migrate_bar(qurantrix_settings_t *s)
 
 void qurantrix_settings_init(void)
 {
+    settings_mu_create();
     defaults(&cached);
     size_t loaded = 0;
     nvs_handle_t h;
@@ -484,7 +512,9 @@ esp_err_t qurantrix_settings_save(const qurantrix_settings_t *in)
         e = nvs_commit(h);
     nvs_close(h);
     if (e == ESP_OK) {
+        settings_lock();
         cached = copy;
+        settings_unlock();
         qurantrix_settings_apply_config();
         home_lock();
         home_runtime.dirty = true;
@@ -497,22 +527,34 @@ esp_err_t qurantrix_settings_save(const qurantrix_settings_t *in)
 
 void qurantrix_settings_get(qurantrix_settings_t *out)
 {
-    if (out)
-        *out = cached;
+    if (!out)
+        return;
+    settings_lock();
+    *out = cached;
+    settings_unlock();
 }
 
 void qurantrix_settings_apply_config(void)
 {
+    settings_lock();
+    uint8_t brush = cached.brush <= 2 ? cached.brush : 0;
+    settings_unlock();
     home_lock();
     home_config_t *c = &home_runtime.config;
     c->texture = 1;
-    c->brush = cached.brush <= 2 ? cached.brush : 0;
+    c->brush = brush;
     c->intensity = 2;
     home_unlock();
 }
 
 const char *qurantrix_nfc_label(void) { return cached.nfc_label[0] ? cached.nfc_label : "SALAH"; }
-int qurantrix_radio_count(void) { return cached.radio_count > 0 ? cached.radio_count : 1; }
+int qurantrix_radio_count(void)
+{
+    settings_lock();
+    int n = cached.radio_count > 0 ? cached.radio_count : 1;
+    settings_unlock();
+    return n;
+}
 static const char default_radio_url[] = "https://qurango.net/radio/tarateel";
 const char *qurantrix_radio_name(int i)
 {

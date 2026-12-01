@@ -106,9 +106,11 @@ void home_begin_pairing(void)
         home_unlock();
         return;
     }
+    int64_t now = esp_timer_get_time();
     snprintf(home_runtime.pair_code, sizeof(home_runtime.pair_code), "%06lu",
              (unsigned long)(esp_random() % 1000000));
-    home_runtime.pair_until = esp_timer_get_time() + INT64_C(300000000);
+    home_runtime.pair_until = now + INT64_C(300000000);
+    home_runtime.setup_until = now + HOME_SETUP_IDLE_US;
     home_runtime.setup = true;
     home_runtime.dirty = true;
     home_runtime.request_id++;
@@ -187,8 +189,10 @@ static void round_tap_commit(int count)
         esp_err_t e = home_ota_update_now();
         if (e != ESP_OK)
             ESP_LOGW(TAG, "Round button update request was not started: %s", esp_err_to_name(e));
-        else
+        else {
+            home_radio_click();
             ESP_LOGI(TAG, "Round button triple-tap: checking for firmware update");
+        }
     } else
         desk_screen_only();
 }
@@ -209,6 +213,7 @@ static void long_action(int key)
             /* Closing the window has to force a picture. A plain dirty flag is dropped
              * while the radio is on, and the paper would keep showing setup. */
             home_runtime.pair_until = at;
+            home_runtime.setup_until = 0;
             home_runtime.setup = false;
             home_runtime.dirty = true;
             home_runtime.force_show = true;
@@ -661,6 +666,7 @@ void home_loop_step(void)
     *c = home_runtime.config;
     *d = home_runtime.data;
     bool dirty = home_runtime.dirty, setup = home_runtime.setup;
+    bool ota_screen = home_runtime.ota_screen;
     bool force = home_runtime.force_show;
     bool leaving_setup = loop_drew_setup && !setup; /* the first real picture after the card */
     int screen = home_runtime.pending_screen;
@@ -670,8 +676,22 @@ void home_loop_step(void)
     int phase = home_runtime.phase;
     int64_t manual = home_runtime.manual_until, last_switch = home_runtime.last_switch;
     bool clock_synced = home_runtime.time_valid; /* SNTP has set the clock (sources task) */
-    /* Setup stays visible after the pairing code expires; a hold closes or reopens it. */
-    if (home_runtime.setup && home_runtime.pair_until > 0 && mono >= home_runtime.pair_until) {
+    /* Setup stays visible after the pairing code expires, but closes after 30 min of inactivity
+     * so the AP and wake locks cannot drain the battery indefinitely. */
+    if (home_runtime.setup && home_runtime.setup_until > 0 && mono >= home_runtime.setup_until) {
+        home_runtime.setup = false;
+        home_runtime.pair_until = 0;
+        home_runtime.setup_until = 0;
+        home_runtime.dirty = true;
+        home_runtime.force_show = true;
+        home_runtime.request_id++;
+        setup = false;
+        dirty = true;
+        force = true;
+        leaving_setup = loop_drew_setup;
+        request_id = home_runtime.request_id;
+        ESP_LOGI(TAG, "Setup closed after inactivity timeout");
+    } else if (home_runtime.setup && home_runtime.pair_until > 0 && mono >= home_runtime.pair_until) {
         home_runtime.pair_until = 0;
         home_runtime.dirty = true;
         home_runtime.force_show = true;
@@ -865,8 +885,9 @@ void home_loop_step(void)
             }
         }
     }
-    bool hold_paper = home_desk_radio() && !force && loop_have_hash && !setup && !info_open;
-    if (!setup && !info_open && dirty && !force && loop_have_hash && valid) {
+    bool hold_paper =
+        home_desk_radio() && !force && loop_have_hash && !setup && !info_open && !ota_screen;
+    if (!setup && !info_open && !ota_screen && dirty && !force && loop_have_hash && valid) {
         if (home_desk_night_quiet(&local) || !home_desk_periodic_due(mono)) {
             dirty = false;
             home_lock();
@@ -875,8 +896,8 @@ void home_loop_step(void)
         }
     }
     if (phase != 3 && dirty && !hold_paper && !(info_open && loop_drew_info) &&
-        (!quiet || setup || leaving_setup || manual_request || force || mono < manual ||
-         !home_runtime.frame_valid)) {
+        (!quiet || setup || leaving_setup || ota_screen || manual_request || force ||
+         mono < manual || !home_runtime.frame_valid)) {
         char ssid[33], pass[17], code[8], address[48];
         home_lock();
         if (home_runtime.request_id != request_id ||
@@ -902,7 +923,11 @@ void home_loop_step(void)
         }
         if (cycle)
             c->style[screen] = (uint8_t)home_style_for(c, screen, cycle_showing[screen]);
-        if (setup)
+        if (ota_screen)
+            home_render_status("Updating firmware",
+                               "Downloading update over Wi-Fi. Keep power on.",
+                               home_language(c->locale), work);
+        else if (setup)
             home_render_setup(ssid, pass, code, address, home_language(c->locale), work);
         else {
             int batt = -1;
@@ -976,7 +1001,7 @@ void home_loop_step(void)
             memcpy(loop_last_hash, hash, 32);
             loop_have_hash = true;
             home_runtime.frame_valid = true;
-            if (!setup && !info_open)
+            if (!setup && !info_open && !ota_screen)
                 home_desk_painted(mono);
             if (home_runtime.displayed_screen != (setup ? -1 : screen))
                 home_runtime.last_switch = esp_timer_get_time();
