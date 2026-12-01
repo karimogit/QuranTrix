@@ -10,13 +10,17 @@
 #include "esp_err.h"
 #include <time.h>
 
+/* Setup mode closes automatically after 30 minutes of HTTP inactivity so battery is not drained. */
+#define HOME_SETUP_IDLE_US INT64_C(1800000000)
+
 typedef struct {
     SemaphoreHandle_t lock;
     home_config_t config;
     home_data_t data;
     home_secrets_t secrets;
     home_battery_t battery;
-    bool online, time_valid, setup, frame_valid, dirty, wifi_pending, maintenance, source_active;
+    bool online, time_valid, setup, frame_valid, dirty, wifi_pending, maintenance, source_active,
+        ota_screen;
     /* A press on the device is answered on the device: the next picture goes to the panel even
      * when it comes out identical, so a deliberate refresh is never silent. */
     bool force_show;
@@ -25,7 +29,7 @@ typedef struct {
     uint32_t generation, refresh_ms, render_ms;
     uint64_t request_id, manual_id;
     bool pending_manual;
-    int64_t manual_until, last_switch, pair_until, info_until;
+    int64_t manual_until, last_switch, pair_until, setup_until, info_until;
     /* Breath mode: the radio stays on and the panel answers until then (a press of OK, a request). */
     int64_t awake_until;
     home_counters_t counters;

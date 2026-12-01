@@ -678,6 +678,7 @@ static esp_err_t api_inner(httpd_req_t *r)
             home_runtime.request_id++;
             home_runtime.setup = false;
             home_runtime.pair_until = 0;
+            home_runtime.setup_until = 0;
             home_unlock();
             result = accepted(r);
         }
@@ -972,11 +973,14 @@ done:
 }
 static esp_err_t api(httpd_req_t *r)
 {
+    bool auto_req = httpd_req_get_hdr_value_len(r, "X-QuranTrix-Auto") != 0;
     home_lock();
     if (home_runtime.maintenance && r->method != HTTP_GET) {
         home_unlock();
         return error(r, "503 Service Unavailable", "Device maintenance in progress");
     }
+    if (home_runtime.setup && !auto_req)
+        home_runtime.setup_until = esp_timer_get_time() + HOME_SETUP_IDLE_US;
     home_runtime.api_active++;
     home_unlock();
     esp_err_t result = api_inner(r);
@@ -996,6 +1000,10 @@ static esp_err_t asset(httpd_req_t *r)
         end = index_html_end;
     } else
         return error(r, "404 Not Found", "Not found");
+    home_lock();
+    if (home_runtime.setup)
+        home_runtime.setup_until = esp_timer_get_time() + HOME_SETUP_IDLE_US;
+    home_unlock();
     httpd_resp_set_type(r, type);
     httpd_resp_set_hdr(r, "Cache-Control", "no-cache");
     httpd_resp_set_hdr(
