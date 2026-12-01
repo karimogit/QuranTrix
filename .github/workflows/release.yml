@@ -1,0 +1,61 @@
+name: Release Firmware
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v1.0.2)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Build QuranTrix.bin with ESP-IDF 6.0
+        run: |
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "${{ github.workspace }}/firmware:/project" \
+            -w /project \
+            espressif/idf:release-v6.0 \
+            bash -lc "idf.py set-target esp32s3 && idf.py build"
+
+      - name: Verify binary and compute SHA-256
+        id: bin
+        run: |
+          test -f firmware/build/QuranTrix.bin
+          SHA=$(sha256sum firmware/build/QuranTrix.bin | awk '{print $1}')
+          SIZE=$(stat -c%s firmware/build/QuranTrix.bin)
+          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          echo "QuranTrix.bin: ${SIZE} bytes, SHA-256 ${SHA}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          NOTES=$(printf 'Firmware image for QuranTrix %s.\n\n**SHA-256 (`QuranTrix.bin`):** `%s`\n**Size:** %s bytes\n\nFlash over Wi-Fi via **Settings → Firmware** (or triple-tap the round button), or over USB at `0x20000`.' \
+            "$VERSION" "${{ steps.bin.outputs.sha256 }}" "${{ steps.bin.outputs.size }}")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" firmware/build/QuranTrix.bin --clobber
+          else
+            gh release create "$TAG" firmware/build/QuranTrix.bin \
+              --title "QuranTrix ${VERSION}" \
+              --generate-notes \
+              --notes "$NOTES"
+          fi
