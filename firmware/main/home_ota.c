@@ -134,61 +134,93 @@ void home_ota_init(void)
     nvs_load_check_time();
 }
 
+#define OTA_BODY_MAX (256 * 1024)
+
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+    bool oom;
+    bool overflow;
+} http_body_acc_t;
+
+static esp_err_t http_body_event(esp_http_client_event_t *evt)
+{
+    if (evt->event_id != HTTP_EVENT_ON_DATA || !evt->user_data || !evt->data || evt->data_len <= 0)
+        return ESP_OK;
+    http_body_acc_t *acc = (http_body_acc_t *)evt->user_data;
+    if (acc->oom || acc->overflow)
+        return ESP_OK;
+    size_t need = acc->len + (size_t)evt->data_len + 1;
+    if (need > OTA_BODY_MAX) {
+        acc->overflow = true;
+        return ESP_OK;
+    }
+    if (need > acc->cap) {
+        size_t next = acc->cap ? acc->cap * 2 : 8192;
+        while (next < need)
+            next *= 2;
+        if (next > OTA_BODY_MAX)
+            next = OTA_BODY_MAX;
+        char *grown = realloc(acc->buf, next);
+        if (!grown) {
+            acc->oom = true;
+            return ESP_OK;
+        }
+        acc->buf = grown;
+        acc->cap = next;
+    }
+    memcpy(acc->buf + acc->len, evt->data, (size_t)evt->data_len);
+    acc->len += (size_t)evt->data_len;
+    acc->buf[acc->len] = 0;
+    return ESP_OK;
+}
+
 static esp_err_t http_read_body(const char *url, const char *accept, char **out, size_t *out_len)
 {
     *out = NULL;
     *out_len = 0;
+    http_body_acc_t acc = {0};
     esp_http_client_config_t cfg = {
         .url = url,
         .timeout_ms = 45000,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .user_agent = QURANTRIX_HTTP_UA,
         .max_redirection_count = 5,
+        .buffer_size = 4096,
+        .buffer_size_tx = 2048,
+        .event_handler = http_body_event,
+        .user_data = &acc,
     };
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client)
         return ESP_ERR_NO_MEM;
     if (accept)
         esp_http_client_set_header(client, "Accept", accept);
-    esp_err_t e = esp_http_client_open(client, 0);
-    if (e != ESP_OK)
-        goto done;
-    int status = esp_http_client_fetch_headers(client);
-    if (status < 200 || status >= 300) {
-        e = ESP_FAIL;
-        goto done;
-    }
-    int len = esp_http_client_get_content_length(client);
-    size_t cap = len > 0 ? (size_t)len + 1 : 65536;
-    if (cap > 256 * 1024)
-        cap = 256 * 1024;
-    char *buf = malloc(cap);
-    if (!buf) {
-        e = ESP_ERR_NO_MEM;
-        goto done;
-    }
-    size_t total = 0;
-    while (total + 1 < cap) {
-        int n = esp_http_client_read(client, buf + total, (int)(cap - total - 1));
-        if (n < 0) {
-            e = ESP_FAIL;
-            break;
-        }
-        if (n == 0)
-            break;
-        total += (size_t)n;
-    }
-    if (e != ESP_OK) {
-        free(buf);
-        goto done;
-    }
-    buf[total] = 0;
-    *out = buf;
-    *out_len = total;
-done:
-    esp_http_client_close(client);
+    esp_err_t e = esp_http_client_perform(client);
+    int status = e == ESP_OK ? esp_http_client_get_status_code(client) : -1;
     esp_http_client_cleanup(client);
-    return e;
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "Release check HTTP error: %s", esp_err_to_name(e));
+        free(acc.buf);
+        return e;
+    }
+    if (status < 200 || status >= 300) {
+        ESP_LOGW(TAG, "Release check HTTP status %d", status);
+        free(acc.buf);
+        return ESP_FAIL;
+    }
+    if (acc.oom) {
+        free(acc.buf);
+        return ESP_ERR_NO_MEM;
+    }
+    if (acc.overflow || !acc.buf) {
+        free(acc.buf);
+        return ESP_FAIL;
+    }
+    *out = acc.buf;
+    *out_len = acc.len;
+    return ESP_OK;
 }
 
 static bool pick_asset(cJSON *release, char *url, size_t url_len, char *ver, size_t ver_len)
@@ -336,6 +368,7 @@ static esp_err_t perform_ota(const char *url)
         .crt_bundle_attach = esp_crt_bundle_attach,
         .user_agent = QURANTRIX_HTTP_UA,
         .max_redirection_count = 5,
+        .buffer_size = 4096,
         .buffer_size_tx = 2048,
     };
     esp_https_ota_config_t ota = {.http_config = &http};
@@ -427,6 +460,15 @@ esp_err_t home_ota_start(bool auto_started)
 static void ota_button_worker(void *unused)
 {
     (void)unused;
+    /* In Breath mode Wi-Fi may be asleep; home_ota_busy() asks control_task to wake it. */
+    for (int i = 0; i < 200; ++i) {
+        home_lock();
+        bool online = home_runtime.online;
+        home_unlock();
+        if (online)
+            break;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     bool available = false;
     esp_err_t e = ota_check_release(&available, NULL, 0, NULL, 0);
     if (e == ESP_OK && available) {
@@ -469,10 +511,19 @@ esp_err_t home_ota_update_now(void)
     return ESP_OK;
 }
 
-void home_ota_auto_tick(void)
+bool home_ota_busy(void)
 {
     ota_lock();
-    bool busy = phase != OTA_IDLE || ota_trigger_active;
+    bool busy = phase == OTA_CHECKING || phase == OTA_UPDATING || ota_trigger_active;
+    ota_unlock();
+    return busy;
+}
+
+void home_ota_auto_tick(void)
+{
+    static int64_t last_auto_attempt_us;
+    ota_lock();
+    bool busy = phase == OTA_CHECKING || phase == OTA_UPDATING || ota_trigger_active;
     int64_t checked_at = last_check_epoch;
     ota_unlock();
     if (busy)
@@ -493,6 +544,10 @@ void home_ota_auto_tick(void)
         return;
     if (checked_at > 0 && now - checked_at < OTA_CHECK_INTERVAL_S)
         return;
+    int64_t mono = esp_timer_get_time();
+    if (last_auto_attempt_us > 0 && mono - last_auto_attempt_us < INT64_C(3600000000))
+        return;
+    last_auto_attempt_us = mono;
     bool avail = false;
     if (home_ota_check(&avail, NULL, 0, NULL, 0) != ESP_OK)
         return;

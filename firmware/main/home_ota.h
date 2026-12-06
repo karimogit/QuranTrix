@@ -14,6 +14,8 @@ esp_err_t home_ota_start(bool auto_started);
 esp_err_t home_ota_update_now(void);
 /* Once per day when auto-update is on and the desk is idle online. */
 void home_ota_auto_tick(void);
+/* True while an OTA check or download is in progress (keeps Wi-Fi awake in Breath mode). */
+bool home_ota_busy(void);
 cJSON *home_ota_status_json(void);
 
 #endif

@@ -1890,9 +1890,11 @@ function formatUpdateStatus(st) {
   applyBtn.hidden = !st.available || st.state === 'updating';
   if (st.state === 'updating')
     statusEl.textContent = t('updateInstalling');
+  else if (st.state === 'failed')
+    statusEl.textContent = t('updateFailed');
   else if (st.available && st.latest)
     statusEl.textContent = t('updateAvailable').replace('%s', st.latest);
-  else if (st.running)
+  else if (st.running && (st.last_check || st.latest))
     statusEl.textContent = t('updateUpToDate').replace('%s', st.running);
   else
     statusEl.textContent = t('updateIdle');

@@ -539,7 +539,7 @@ static void control_task(void *unused)
             /* Not wifi_pending: a new network is applied by this task, between two decisions,
              * and a network that keeps failing must not hold the radio on for good. */
             .busy = home_runtime.source_active || home_runtime.api_active || scan_requested ||
-                    scan_active || scan_draining || home_radio_on(),
+                    scan_active || scan_draining || home_radio_on() || home_ota_busy(),
             .fetch_due = home_sources_due(&home_runtime.config, &home_runtime.data, time(NULL), 0),
             .clock_unset = !sntp_synced ||
                            (uint32_t)(mono / 1000000) - sntp_at_s >= HOME_CLOCK_RESYNC_S,
