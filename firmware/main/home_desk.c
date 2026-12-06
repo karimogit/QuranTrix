@@ -70,12 +70,12 @@ static void nfc_power_cycle(void)
     esp_rom_delay_us(5000);
     gpio_set_level(NFC_PWR, 1);
     gpio_hold_en(NFC_PWR);
-    esp_rom_delay_us(1000);
+    esp_rom_delay_us(5000);
 }
 static void nfc_prepare_tag(void)
 {
     nfc_rail(1);
-    esp_rom_delay_us(1000);
+    esp_rom_delay_us(5000);
     i2c_master_bus_config_t bus_cfg = {
         .i2c_port = I2C_NUM_0,
         .sda_io_num = GPIO_NUM_47,
@@ -122,19 +122,34 @@ static void nfc_prepare_tag(void)
     }
     if (rd != ESP_OK) {
         ESP_LOGW(TAG, "NFC memory was not read: %s", esp_err_to_name(rd));
-    } else if (got[0] == 0x03 && !rewrite) {
+    } else if (got[0] == 0x03 && got[1] > 0 && !rewrite) {
         ESP_LOGI(TAG, "NFC tag already has a message");
     } else {
         /* Without a real NFC message the iPhone flashes its field and leaves. A short text
-         * record is what makes it stay long enough to count. */
+         * record is what makes it stay long enough to count. NT3H2111 requires 1 block
+         * address byte + all 16 data bytes (17 bytes total) to commit an EEPROM block. */
         ESP_LOGI(TAG, "NFC block was %02X %02X %02X %02X, writing a message", got[0], got[1], got[2],
                  got[3]);
         nfc_power_cycle();
-        static const uint8_t msg[] = {1,    0x03, 0x0C, 0xD1, 0x01, 0x08, 'T', 0x02,
-                                      'e', 'n',  'S',  'a',  'l',  'a',  'h', 0xFE};
+        static const uint8_t msg[17] = {1,   0x03, 0x0C, 0xD1, 0x01, 0x08, 'T',  0x02, 'e',
+                                        'n', 'S',  'a',  'l',  'a',  'h',  0xFE, 0x00};
         esp_err_t wr = i2c_master_transmit(dev, msg, sizeof msg, 100);
-        esp_rom_delay_us(8000);
-        ESP_LOGI(TAG, "NFC text record %s", wr == ESP_OK ? "written" : "was not written");
+        esp_rom_delay_us(10000);
+        if (wr == ESP_OK) {
+            uint8_t verify[16] = {0};
+            esp_err_t vr = i2c_master_transmit(dev, &block, 1, 100);
+            if (vr == ESP_OK) {
+                esp_rom_delay_us(10000);
+                vr = i2c_master_receive(dev, verify, sizeof verify, 100);
+            }
+            if (vr == ESP_OK && memcmp(verify, msg + 1, sizeof verify) == 0)
+                ESP_LOGI(TAG, "NFC text record written and verified");
+            else
+                ESP_LOGW(TAG, "NFC text record verify failed (%s, %02X %02X)", esp_err_to_name(vr),
+                         verify[0], verify[1]);
+        } else {
+            ESP_LOGW(TAG, "NFC text record was not written: %s", esp_err_to_name(wr));
+        }
     }
     i2c_master_bus_rm_device(dev);
     i2c_del_master_bus(bus);
@@ -173,7 +188,7 @@ static int current_prayer(int *today)
                             js.wind_unit > 4 ? 0 : js.wind_unit,
                             js.forecast_style > 1 ? 0 : js.forecast_style, cfg.location_ready,
                             &day) ||
-        !day.valid || day.current < 0 || day.current >= SALAH_COUNT) {
+        day.current < 0 || day.current >= SALAH_COUNT || day.minute[day.current] < 0) {
         ESP_LOGW(TAG, "NFC prayer skipped, times not valid");
         return -1;
     }
@@ -215,20 +230,27 @@ static void nfc_count(void)
 static void nfc_task_fn(void *unused)
 {
     (void)unused;
+    bool field_active = false;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
         uint32_t edges = nfc_edges;
         bool low = gpio_get_level(NFC_FD) == 0;
-        if (edges != nfc_seen || low) {
+        if (edges != nfc_seen || (low && !field_active)) {
             nfc_seen = edges;
             nfc_last_us = esp_timer_get_time();
+            field_active = low;
             nfc_count();
             int guard = 0;
             while (gpio_get_level(NFC_FD) == 0 && guard++ < 40)
                 vTaskDelay(pdMS_TO_TICKS(25));
+            field_active = gpio_get_level(NFC_FD) == 0;
+        } else if (!low) {
+            field_active = false;
         }
-        if (gpio_get_level(NFC_FD) != 0)
+        if (gpio_get_level(NFC_FD) != 0) {
+            field_active = false;
             gpio_intr_enable(NFC_FD);
+        }
     }
 }
 void home_desk_init(void)

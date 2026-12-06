@@ -808,14 +808,21 @@ function previewSalahCompute(lat, lon, y, m, d, hr, mi, method, madhab, located,
     }
   }
   const factor = madhab ? 2 : 1;
-  const delta = factor + Math.tan((lat - decl) * Math.PI / 180);
+  const delta = factor + Math.tan(Math.abs(lat - decl) * Math.PI / 180);
   const ang = -Math.atan(1 / delta) * 180 / Math.PI;
   const asr = hourAngle(ang, lat, decl);
   if (Number.isFinite(asr)) out.minute[2] = minuteOf(noon + asr);
   out.valid = out.minute[0] >= 0 && out.minute[1] >= 0 && out.minute[2] >= 0 && out.minute[3] >= 0 && out.minute[4] >= 0;
   const now_m = hr * 60 + mi;
   out.current = -1;
-  for (let i = 0; i < 5; i++) if (out.minute[i] >= 0 && now_m >= out.minute[i]) out.current = i;
+  let prev_m = -1;
+  for (let i = 0; i < 5; i++) {
+    const min = out.minute[i];
+    if (min < 0) continue;
+    if (prev_m >= 0 && min < prev_m) break;
+    prev_m = min;
+    if (now_m >= min) out.current = i;
+  }
   return out;
 }
 function fmtPrayer(minute, clock24) {
@@ -1008,12 +1015,10 @@ function drawPaperCanvas() {
     for (let i = 0; i < 5; i++) {
       const tile = tw + (i < extra ? 1 : 0);
       const y = 32, h = 56;
-      const now_m = civil.hr * 60 + civil.mi;
-      const current = salah.valid && salah.current === i;
-      const tapped = (paperPrayerMask & (1 << i)) !== 0 &&
-        salah.minute[i] >= 0 && salah.minute[i] <= now_m;
-      const past = salah.valid && !tapped && !current && salah.minute[i] >= 0 &&
-        now_m > salah.minute[i];
+      const hasTime = salah.minute[i] >= 0;
+      const current = salah.valid && hasTime && salah.current === i;
+      const tapped = (paperPrayerMask & (1 << i)) !== 0 && hasTime && salah.current >= i;
+      const past = salah.valid && !tapped && !current && hasTime && salah.current > i;
       let nameInk = inks.body, timeInk = inks.body;
       if (tapped || past) {
         const fill = tapped ? INK[2] : INK[3];

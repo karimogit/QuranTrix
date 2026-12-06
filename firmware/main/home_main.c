@@ -633,8 +633,7 @@ static void prayer_layout_refresh(const home_config_t *c, const struct tm *local
         return;
     if (!home_salah_compute(c->latitude, c->longitude, off, local,
                             js.wind_unit > 4 ? 0 : js.wind_unit,
-                            js.forecast_style > 1 ? 0 : js.forecast_style, true, &salah) ||
-        !salah.valid)
+                            js.forecast_style > 1 ? 0 : js.forecast_style, true, &salah))
         return;
     int day = (local->tm_year + 1900) * 1000 + local->tm_yday;
     int tap_mask = mask & 0x1f;

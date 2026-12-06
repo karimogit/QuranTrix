@@ -262,7 +262,7 @@ bool home_salah_compute(double lat, double lon, int32_t tz_offset_sec, const str
     }
     {
         double factor = madhab ? 2.0 : 1.0;
-        double delta = factor + tan((lat - decl) * M_PI / 180.0);
+        double delta = factor + tan(fabs(lat - decl) * M_PI / 180.0);
         double angle = -atan(1.0 / delta) * 180.0 / M_PI;
         double asr = hour_angle(angle, lat, decl);
         if (isfinite(asr))
@@ -271,13 +271,23 @@ bool home_salah_compute(double lat, double lon, int32_t tz_offset_sec, const str
     out->valid = out->minute[SALAH_DHUHR] >= 0 && out->minute[SALAH_ASR] >= 0 &&
                  out->minute[SALAH_MAGHRIB] >= 0 && out->minute[SALAH_FAJR] >= 0 &&
                  out->minute[SALAH_ISHA] >= 0;
-    if (!out->valid)
-        return true;
     now_m = local->tm_hour * 60 + local->tm_min;
     out->current = -1;
-    for (i = 0; i < SALAH_COUNT; i++)
-        if (out->minute[i] >= 0 && now_m >= out->minute[i])
-            out->current = i;
+    {
+        int prev_m = -1;
+        for (i = 0; i < SALAH_COUNT; i++) {
+            int m = out->minute[i];
+            if (m < 0)
+                continue;
+            /* A prayer that wrapped past midnight (e.g. Isha at 00:15 after Maghrib)
+             * belongs to after midnight tonight, not earlier today. */
+            if (prev_m >= 0 && m < prev_m)
+                break;
+            prev_m = m;
+            if (now_m >= m)
+                out->current = i;
+        }
+    }
     return true;
 }
 
@@ -381,9 +391,27 @@ int main(void)
            day.ramadan_days);
     printf("holiday %s in %d days on %d/%d\n", day.holiday, day.holiday_days, day.holiday_day,
            day.holiday_month);
+    /* Summer high latitude (Oslo, June 21): Isha wraps past midnight; Dhuhr at 14:00 must
+     * remain current (not overwritten by wrapped Isha). */
+    struct tm summer = {.tm_year = 126, .tm_mon = 5, .tm_mday = 21, .tm_hour = 14, .tm_min = 0};
+    home_salah_day_t june;
+    home_salah_compute(59.9139, 10.7522, 7200, &summer, 3, 0, true, &june);
+    printf("june valid %d maghrib %d isha %d current %d\n", june.valid, june.minute[SALAH_MAGHRIB],
+           june.minute[SALAH_ISHA], june.current);
+    /* Southern hemisphere (Sydney, Dec 6): Asr must be after Dhuhr and before Maghrib. */
+    struct tm south = {.tm_year = 126, .tm_mon = 11, .tm_mday = 6, .tm_hour = 16, .tm_min = 0};
+    home_salah_day_t sydney;
+    home_salah_compute(-33.8688, 151.2093, 39600, &south, 0, 0, true, &sydney);
+    printf("sydney valid %d dhuhr %d asr %d maghrib %d current %d\n", sydney.valid,
+           sydney.minute[SALAH_DHUHR], sydney.minute[SALAH_ASR], sydney.minute[SALAH_MAGHRIB],
+           sydney.current);
     return day.valid && day.current == SALAH_DHUHR && day.minute[SALAH_ASR] > 13 * 60 &&
                    early.valid && early.current < 0 && day.minute[0] == 5 * 60 + 53 &&
-                   day.minute[1] == 12 * 60 + 24 && day.ramadan_days == 91 && !day.in_ramadan
+                   day.minute[1] == 12 * 60 + 24 && day.ramadan_days == 91 && !day.in_ramadan &&
+                   june.valid && june.minute[SALAH_ISHA] < june.minute[SALAH_MAGHRIB] &&
+                   june.current == SALAH_DHUHR && sydney.valid &&
+                   sydney.minute[SALAH_ASR] > sydney.minute[SALAH_DHUHR] &&
+                   sydney.minute[SALAH_ASR] < sydney.minute[SALAH_MAGHRIB]
                ? 0
                : 1;
 }
