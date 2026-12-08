@@ -1417,8 +1417,11 @@ static void adhan_task_fn(void *unused)
     free(dec);
     free(pcm);
     adhan_task = NULL;
+    home_loop_poke();
     vTaskDelete(NULL);
 }
+
+bool home_radio_adhan_active(void) { return adhan_task != NULL; }
 
 void home_radio_adhan(void)
 {

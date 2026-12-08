@@ -725,10 +725,13 @@ void home_loop_step(void)
     if (valid && now / 60 != loop_last_minute) {
         /* The first minute the clock is known is not a prayer. A boot during that minute
          * must not play a call that already started. */
+        static int adhan_day = -1;
+        static uint8_t adhan_mask;
         bool minute_edge = prayer_minute_seen;
         prayer_minute_seen = true;
         loop_last_minute = now / 60;
-        if (minute_edge && c->location_ready) {
+        if (c->location_ready) {
+            int today = (local.tm_year + 1900) * 1000 + local.tm_yday;
             int now_m = local.tm_hour * 60 + local.tm_min;
             home_salah_day_t salah_now;
             qurantrix_settings_t js;
@@ -738,11 +741,31 @@ void home_loop_step(void)
             if (home_salah_compute(c->latitude, c->longitude, off, &local,
                                    js.wind_unit > 4 ? 0 : js.wind_unit,
                                    js.forecast_style > 1 ? 0 : js.forecast_style, true,
-                                   &salah_now) &&
-                salah_now.valid) {
+                                   &salah_now)) {
+                if (adhan_day != today) {
+                    adhan_day = today;
+                    adhan_mask = 0;
+                }
+                int prev_m = -1;
                 for (int i = 0; i < SALAH_COUNT; i++) {
-                    if (salah_now.minute[i] != now_m)
+                    int pm = salah_now.minute[i];
+                    if (pm < 0)
                         continue;
+                    if (prev_m >= 0 && pm < prev_m)
+                        break;
+                    prev_m = pm;
+                    if (!minute_edge) {
+                        if (now_m >= pm)
+                            adhan_mask |= (uint8_t)(1u << i);
+                        continue;
+                    }
+                    if (adhan_mask & (1u << i))
+                        continue;
+                    /* Catch exact prayer minute plus a 2-minute window in case SNTP steps
+                     * the clock across the boundary after light-sleep RTC drift. */
+                    if (now_m < pm || now_m > pm + 2)
+                        continue;
+                    adhan_mask |= (uint8_t)(1u << i);
                     prayer_paint = true;
                     home_lock();
                     home_runtime.dirty = true;
@@ -884,8 +907,10 @@ void home_loop_step(void)
             }
         }
     }
-    bool hold_paper =
-        home_desk_radio() && !force && loop_have_hash && !setup && !info_open && !ota_screen;
+    bool adhan_hold =
+        home_radio_adhan_active() && loop_have_hash && !setup && !info_open && !ota_screen;
+    bool hold_paper = adhan_hold ||
+        (home_desk_radio() && !force && loop_have_hash && !setup && !info_open && !ota_screen);
     if (!setup && !info_open && !ota_screen && dirty && !force && loop_have_hash && valid) {
         if (home_desk_night_quiet(&local) || !home_desk_periodic_due(mono)) {
             dirty = false;

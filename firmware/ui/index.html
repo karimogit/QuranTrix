@@ -298,7 +298,9 @@
       <div class="seg" data-for="asrMadhab"><button type="button" data-v="0">Shafi</button><button type="button" data-v="1">Hanafi</button></div>
     </label>
     <label class="block"><span data-i18n="adhan">Adhan at prayer time</span><span class="switch"><input type="checkbox" id="adhan"><i></i></span></label>
-    <p class="hint" data-i18n="adhanHint">Off until you turn it on. The speaker then plays the call at each prayer, and the paper refreshes at that minute. It stays quiet while the radio is already on.</p>
+    <p class="hint" data-i18n="adhanHint">Off until you turn it on. The speaker then plays the call at each prayer, and the paper refreshes once the call ends. It stays quiet while the radio is already on.</p>
+    <button type="button" class="ghost" id="testAdhanBtn" data-i18n="testAdhan">Test adhan</button>
+    <p class="hint" id="adhanStatus" hidden></p>
     <label class="field"><span data-i18n="holidayCal">Holiday calendar</span>
       <textarea id="calendarUrl" rows="3" maxlength="512" spellcheck="false"></textarea>
     </label>
@@ -428,7 +430,7 @@
 <div class="savebar">
   <p id="saveNote" class="note" hidden></p>
   <button type="button" class="action" id="deskBtn" data-i18n="saveChanges">Save changes</button>
-  <p class="ver">v1.0.4</p>
+  <p class="ver">v1.0.5</p>
 </div>
 <script>
 (function () {
@@ -1878,9 +1880,9 @@ const I18N = {
     updateCheck: 'Check for updates', updateInstall: 'Install update',
     updateUpToDate: 'You are on the latest release (%s).', updateAvailable: 'Version %s is available.',
     updateChecking: 'Checking GitHub…', updateInstalling: 'Installing… The desk will restart.',
-    updateFailed: 'Update check failed.'
-  },
-
+    updateFailed: 'Update check failed.',
+    testAdhan: 'Test adhan', adhanPlaying: 'Playing adhan…', adhanBusy: 'Speaker is busy (stop radio first).'
+  }
 };
 
 function formatUpdateStatus(st) {
@@ -1927,6 +1929,18 @@ document.getElementById('updateApplyBtn').onclick = async () => {
     document.getElementById('updateStatus').textContent = e.message;
     btn.disabled = false;
   }
+};
+document.getElementById('testAdhanBtn').onclick = async () => {
+  const btn = document.getElementById('testAdhanBtn');
+  const st = document.getElementById('adhanStatus');
+  btn.disabled = true;
+  st.hidden = false;
+  st.textContent = t('adhanPlaying');
+  try {
+    await api('/api/adhan', { method: 'POST', headers: hdr(), body: '{}' });
+  } catch (e) {
+    st.textContent = e.message || t('adhanBusy');
+  } finally { btn.disabled = false; }
 };
 
 let lang = 'en';

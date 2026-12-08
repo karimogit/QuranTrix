@@ -42,7 +42,7 @@
 /* The chip's own clock drifts while it sleeps. A connection re-syncs it at most once an hour; with
  * no screen that downloads anything (Note or Sky only) nothing else wakes the radio, so the clock
  * asks for a sync of its own after this long (0.6.2). */
-#define HOME_CLOCK_RESYNC_S 21600
+#define HOME_CLOCK_RESYNC_S 7200
 
 static esp_netif_t *station;
 static int64_t next_connect;

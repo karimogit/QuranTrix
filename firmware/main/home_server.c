@@ -12,6 +12,7 @@
 #include "qurantrix_settings.h"
 #include "home_ota.h"
 #include "home_desk.h"
+#include "home_radio.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -630,6 +631,15 @@ static esp_err_t api_inner(httpd_req_t *r)
             goto done;
         }
         result = json_send(r, home_ota_status_json());
+        goto done;
+    }
+    if (r->method == HTTP_POST && !strcmp(path, "/api/adhan")) {
+        if (home_radio_busy()) {
+            result = error(r, "409 Conflict", "Speaker is busy");
+            goto done;
+        }
+        home_radio_adhan();
+        result = accepted(r);
         goto done;
     }
     if (r->method == HTTP_POST && !strcmp(path, "/api/preview")) {
